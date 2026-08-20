@@ -1,0 +1,71 @@
+name: Paper Trading
+
+on:
+  schedule:
+    # 每小時的第 5 分鐘執行（K 線收盤後留 5 分鐘讓交易所資料穩定）
+    #
+    # 注意：GitHub 的排程「不保證準時」。尖峰時段可能延遲 5~30 分鐘以上，
+    # 偶爾甚至整點被跳過。對這個策略來說沒關係——
+    # 它是「狀態型」而非「訊號型」：每次執行只問「現在該持有多少」，
+    # 不需要知道中間發生過什麼。晚幾十分鐘反應的影響可以忽略。
+    - cron: '5 * * * *'
+
+  # 讓你可以在 Actions 頁面手動觸發一次
+  workflow_dispatch:
+
+# 允許 workflow 把狀態檔與儀表板 commit 回 repo
+permissions:
+  contents: write
+
+# 防止兩次執行重疊。重疊會造成狀態檔衝突，
+# 而狀態檔是這整套東西的唯一真相來源，不能被弄髒。
+concurrency:
+  group: paper-trading
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 取出程式碼
+        uses: actions/checkout@v4
+
+      - name: 設定 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: 安裝套件
+        run: pip install -r requirements.txt
+
+      - name: 執行訊號引擎
+        run: python live_engine.py
+
+      - name: 產生儀表板
+        run: |
+          python dashboard.py
+          mkdir -p docs
+          cp dashboard.html docs/index.html
+
+      - name: 寫入執行摘要
+        # 這段會顯示在 Actions 執行頁面上，手機用 GitHub App 也看得到。
+        # 私人 repo 不能用 GitHub Pages 時，這是最方便的替代查看方式。
+        run: python summary.py >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 提交結果
+        run: |
+          git config user.name  "paper-trading-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add state logs docs dashboard.html
+
+          if git diff --staged --quiet; then
+            echo "本次無變更，略過提交"
+          else
+            git commit -m "paper: $(date -u '+%Y-%m-%d %H:%M UTC')"
+            # 先 rebase 再推，避免手動提交與排程執行互相踩到
+            git pull --rebase --autostash
+            git push
+          fi

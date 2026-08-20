@@ -1,0 +1,23 @@
+# 歷史資料 —— 每份 CSV 有數萬列，不該進版控。
+# live_engine.py 每次執行都會自己抓最新資料，不依賴這些檔案；
+# 只有回測腳本需要，而回測是在本機跑的。
+# 需要時執行 python download_data.py 或 download_multi.py 重新產生。
+data/
+
+# 本機產生的儀表板（workflow 會產生 docs/index.html，那份要進版控）
+dashboard.html
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+
+# 環境變數與金鑰 —— 之後若接真實 API，金鑰絕對不能進版控
+.env
+*.key
+
+# 系統
+.DS_Store
+Thumbs.db
