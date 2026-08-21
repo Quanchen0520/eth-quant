@@ -60,7 +60,7 @@ def load_all(fetch_live=True):
     if fetch_live:
         try:
             import ccxt
-            ex = ccxt.kraken({"enableRateLimit": True})
+            ex = ccxt.kucoin({"enableRateLimit": True})
             live_price = float(ex.fetch_ticker(SYMBOL)["last"])
         except Exception:
             live_price = None

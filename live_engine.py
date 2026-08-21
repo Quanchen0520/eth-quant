@@ -51,7 +51,7 @@ FROZEN = dict(
 # ============================================================
 # 環境設定
 # ============================================================
-EXCHANGE_ID = "kraken" #bybit
+EXCHANGE_ID = "kucoin" #bybit
 SYMBOL = "ETH/USDT"
 TIMEFRAME = "1h"
 
