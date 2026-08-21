@@ -41,31 +41,33 @@ jobs:
       - name: 安裝套件
         run: pip install -r requirements.txt
 
+      # - name: 執行訊號引擎
+      #   run: python live_engine.py
       - name: 執行訊號引擎
-        run: python live_engine.py
+        run: python check_exchange.py
 
-      - name: 產生儀表板
-        run: |
-          python dashboard.py
-          mkdir -p docs
-          cp dashboard.html docs/index.html
+      # - name: 產生儀表板
+      #   run: |
+      #     python dashboard.py
+      #     mkdir -p docs
+      #     cp dashboard.html docs/index.html
 
-      - name: 寫入執行摘要
-        # 這段會顯示在 Actions 執行頁面上，手機用 GitHub App 也看得到。
-        # 私人 repo 不能用 GitHub Pages 時，這是最方便的替代查看方式。
-        run: python summary.py >> "$GITHUB_STEP_SUMMARY"
+      # - name: 寫入執行摘要
+      #   # 這段會顯示在 Actions 執行頁面上，手機用 GitHub App 也看得到。
+      #   # 私人 repo 不能用 GitHub Pages 時，這是最方便的替代查看方式。
+      #   run: python summary.py >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 提交結果
-        run: |
-          git config user.name  "paper-trading-bot"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add state logs docs dashboard.html
+      # - name: 提交結果
+      #   run: |
+      #     git config user.name  "paper-trading-bot"
+      #     git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+      #     git add state logs docs dashboard.html
 
-          if git diff --staged --quiet; then
-            echo "本次無變更，略過提交"
-          else
-            git commit -m "paper: $(date -u '+%Y-%m-%d %H:%M UTC')"
-            # 先 rebase 再推，避免手動提交與排程執行互相踩到
-            git pull --rebase --autostash
-            git push
-          fi
+      #     if git diff --staged --quiet; then
+      #       echo "本次無變更，略過提交"
+      #     else
+      #       git commit -m "paper: $(date -u '+%Y-%m-%d %H:%M UTC')"
+      #       # 先 rebase 再推，避免手動提交與排程執行互相踩到
+      #       git pull --rebase --autostash
+      #       git push
+      #     fi
