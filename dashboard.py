@@ -13,9 +13,9 @@
 每天真正有資訊量的問題是：離訊號還有多遠。
 
 執行方式：
-  python3 dashboard.py              產生 dashboard.html（會抓即時價）
-  python3 dashboard.py --no-fetch   不連網，只用紀錄檔裡的資料
-  python3 dashboard.py --open       產生後直接開啟瀏覽器
+  python dashboard.py              產生 dashboard.html（會抓即時價）
+  python dashboard.py --no-fetch   不連網，只用紀錄檔裡的資料
+  python dashboard.py --open       產生後直接開啟瀏覽器
 """
 
 import argparse
@@ -60,7 +60,7 @@ def load_all(fetch_live=True):
     if fetch_live:
         try:
             import ccxt
-            ex = ccxt.kucoin({"enableRateLimit": True})
+            ex = ccxt.bybit({"enableRateLimit": True})
             live_price = float(ex.fetch_ticker(SYMBOL)["last"])
         except Exception:
             live_price = None
@@ -289,6 +289,8 @@ h1 span{color:var(--annotate);font-weight:400}
 .empty-chart{padding:34px 0;text-align:center;color:var(--annotate);font-size:.82rem}
 
 table{width:100%;border-collapse:collapse;font-size:.79rem}
+.tbl-wrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
+.tbl-wrap table{min-width:640px}
 th{text-align:left;font-size:.63rem;letter-spacing:.13em;text-transform:uppercase;
    color:var(--annotate);font-weight:500;padding:0 10px 9px 0;
    border-bottom:1px solid var(--grid)}
@@ -318,6 +320,44 @@ HEAD = """<!doctype html>
 <style>%s</style>
 </head><body><div class="wrap">
 """
+
+
+def cost_basis_from_log(log):
+    """
+    從決策紀錄回推「持有單位」與「成本基礎」。
+
+    為什麼不直接存在 state 裡？
+      因為加減碼會讓平均成本變動：買入時累加成本，
+      部分賣出時要按比例攤銷剩餘成本，全部賣出則歸零。
+      決策紀錄裡已經有每一筆的成交價與成交金額，
+      直接從紀錄重建，就不需要在 state 裡多維護一份可能對不上的資料。
+
+    註：這裡的成本不含手續費（紀錄檔沒有逐筆費用），
+        所以平均成本會略低於實際，差距約 0.1%。
+    """
+    cost, units = 0.0, 0.0
+
+    for _, r in log.iterrows():
+        try:
+            traded = float(r.get("traded_usdt", 0) or 0)
+            price = float(r.get("exec_price", 0) or 0)
+        except (TypeError, ValueError):
+            continue
+        if traded == 0 or price <= 0:
+            continue
+
+        d_units = traded / price
+        if traded > 0:
+            cost += traded                       # 買入：累加成本
+        elif units > 1e-12:
+            sold = min(abs(d_units) / units, 1.0)
+            cost *= (1 - sold)                   # 賣出：按比例攤銷
+        units += d_units
+
+        if units < 1e-12:                        # 出清後歸零
+            units, cost = 0.0, 0.0
+
+    return cost, units
 
 
 def tag_style(action):
@@ -378,9 +418,24 @@ def build_html(state, log, live_price):
         dist = (f"距進場門檻 {(upper/price-1)*100:.2f}% · "
                 f"距出場門檻 {(1-lower/price)*100:.2f}%")
 
+    # ---- 持倉明細：平均成本與未實現損益 ----
+    cost_basis, _ = cost_basis_from_log(log)
+    market_value = units * price
+
+    if units > 1e-9 and cost_basis > 0:
+        avg_cost = cost_basis / units
+        unreal_usdt = market_value - cost_basis
+        unreal_pct = (price / avg_cost - 1) * 100
+        avg_cost_s = f"{avg_cost:,.2f}"
+        unreal_s = f"{unreal_pct:+.2f}%"
+        unreal_sub = f"{unreal_usdt:+,.2f} USDT"
+        unreal_cls = "pos" if unreal_pct >= 0 else "neg"
+    else:
+        avg_cost_s, unreal_s, unreal_sub, unreal_cls = "—", "—", "空手", ""
+
     html.append(f"""
 <header>
-  <div><span class="eyebrow">Paper Trading · Bybit</span>
+  <div><span class="eyebrow">Paper Trading · KuCoin</span>
        <h1>{SYMBOL} <span>· 趨勢濾網 + 波動率目標</span></h1></div>
   <div class="stamp">
     <span class="pill" style="color:{pill_c}">{pill_t}</span><br>
@@ -412,6 +467,28 @@ def build_html(state, log, live_price):
     <div class="readout"><span class="k">最近處理的 K 線</span>
       <span class="v mono" style="font-size:.82rem">{last['candle']}</span></div>
   </div>
+</div>
+
+<div class="panel" style="margin-bottom:18px">
+  <h2>持倉明細</h2>
+  <div class="stats" style="margin:0;border:none">
+    <div class="stat"><div class="k">持有單位</div>
+      <div class="v mono">{units:.6f}</div><div class="sub">ETH</div></div>
+    <div class="stat"><div class="k">平均成本</div>
+      <div class="v mono">{avg_cost_s}</div><div class="sub">USDT / ETH</div></div>
+    <div class="stat"><div class="k">現價</div>
+      <div class="v mono">{price:,.2f}</div><div class="sub">USDT / ETH</div></div>
+    <div class="stat"><div class="k">未實現損益</div>
+      <div class="v mono {unreal_cls}">{unreal_s}</div>
+      <div class="sub">{unreal_sub}</div></div>
+    <div class="stat"><div class="k">持倉市值</div>
+      <div class="v mono">{market_value:,.2f}</div><div class="sub">USDT</div></div>
+    <div class="stat"><div class="k">現金</div>
+      <div class="v mono">{cash:,.2f}</div><div class="sub">USDT</div></div>
+  </div>
+  <p class="note" style="margin-top:12px">
+    平均成本由決策紀錄回推（加減碼會攤薄成本），未計入手續費，實際約高 0.1%。
+  </p>
 </div>
 
 <div class="stats">
@@ -473,23 +550,40 @@ def build_html(state, log, live_price):
     # ---------- 決策紀錄 ----------
     rows = []
     for _, r in log.tail(14).iloc[::-1].iterrows():
+        try:
+            ex_p = f"{float(r['exec_price']):,.2f}"
+            slip = f"{float(r['slippage_bps']):+.1f}"
+        except (KeyError, TypeError, ValueError):
+            ex_p, slip = "—", "—"
+
+        traded = float(r.get("traded_usdt", 0) or 0)
+        traded_s = f"{traded:+,.2f}" if traded else "—"
+        traded_cls = "pos" if traded > 0 else ("neg" if traded < 0 else "")
+
+        u = float(r.get("units", 0) or 0)
+
         rows.append(f"""<tr>
   <td class="num">{r['candle']}</td>
   <td><span class="tag {tag_style(r['action'])}">{r['action']}</span></td>
   <td class="num">{float(r['signal_price']):,.2f}</td>
-  <td class="num">{float(r['target_frac'])*100:.1f}%</td>
+  <td class="num">{ex_p}</td>
+  <td class="num">{slip}</td>
+  <td class="num {traded_cls}">{traded_s}</td>
   <td class="num">{float(r['current_frac'])*100:.1f}%</td>
+  <td class="num">{u:.6f}</td>
   <td class="num">{float(r['equity']):,.2f}</td>
 </tr>""")
 
     html.append(f"""
 <div class="panel">
   <h2>決策紀錄 · 最近 14 筆</h2>
+  <div class="tbl-wrap">
   <table>
-    <thead><tr><th>K 線</th><th>動作</th><th>訊號價</th>
-    <th>目標部位</th><th>實際部位</th><th>權益</th></tr></thead>
+    <thead><tr><th>K 線</th><th>動作</th><th>訊號價</th><th>成交價</th>
+    <th>滑價 bps</th><th>成交額</th><th>部位</th><th>持有單位</th><th>權益</th></tr></thead>
     <tbody>{''.join(rows)}</tbody>
   </table>
+  </div>
 </div>
 
 <p class="note">

@@ -23,21 +23,26 @@ def SMA(values, n):
     return pd.Series(values).rolling(n).mean()
 
 
-def realized_vol(values, n):
+def realized_vol(values, n, bars_per_year=24 * 365):
     """
     年化實際波動率 (Annualized Realized Volatility)。
 
     做法：
       1. 算每根 K 線的報酬率變化
       2. 取近 n 根的標準差（衡量震盪幅度）
-      3. 年化：1H 資料一年有 24 × 365 = 8760 根，所以乘以 sqrt(8760)
+      3. 年化：乘以 sqrt(一年有幾根 K 線)
 
     為什麼乘 sqrt 而不是直接乘？
       因為波動率隨時間是以「平方根」成長的（隨機漫步的性質），
       不是線性成長。這是金融數學的標準換算方式。
+
+    bars_per_year 要跟資料對應，否則波動率會整個算錯：
+      加密貨幣 1H   24 × 365 = 8760（全年無休）
+      加密貨幣 日線       365
+      股票／商品 日線     252（一年約 252 個交易日）
     """
     returns = pd.Series(values).pct_change()
-    return returns.rolling(n).std() * np.sqrt(24 * 365)
+    return returns.rolling(n).std() * np.sqrt(bars_per_year)
 
 
 # ============================================================
@@ -56,8 +61,11 @@ class TrendRegime(Strategy):
     buffer = 0.02
     start_trading = None
 
+    # 資料頻率。預設是加密貨幣 1H；日線資料傳 1。
+    bars_per_day = 24
+
     def init(self):
-        self.ma = self.I(SMA, self.data.Close, int(self.ma_days * 24))
+        self.ma = self.I(SMA, self.data.Close, int(self.ma_days * self.bars_per_day))
         self._start_ts = pd.Timestamp(self.start_trading) if self.start_trading else None
 
     def next(self):
@@ -117,9 +125,21 @@ class TrendRegimeVolTarget(Strategy):
 
     start_trading = None
 
+    # ---- 資料頻率（跨資產類別測試才需要改）----
+    # 預設是加密貨幣 1H 資料。要套到股票／商品的日線時：
+    #   bars_per_day  = 1
+    #   bars_per_year = 252
+    # 並且 ma_days / vol_days 要做日曆天 -> 交易日的等價換算，
+    # 否則同樣的數字在兩個市場代表的期間長度不一樣。
+    bars_per_day = 24
+    bars_per_year = 24 * 365
+
     def init(self):
-        self.ma = self.I(SMA, self.data.Close, int(self.ma_days * 24))
-        self.vol = self.I(realized_vol, self.data.Close, int(self.vol_days * 24))
+        self.ma = self.I(SMA, self.data.Close,
+                         int(self.ma_days * self.bars_per_day))
+        self.vol = self.I(realized_vol, self.data.Close,
+                          int(self.vol_days * self.bars_per_day),
+                          self.bars_per_year)
         self._start_ts = pd.Timestamp(self.start_trading) if self.start_trading else None
         self.rebalances = 0
 

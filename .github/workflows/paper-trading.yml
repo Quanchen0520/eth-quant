@@ -4,21 +4,17 @@ on:
   schedule:
     # 每小時的第 5 分鐘執行（K 線收盤後留 5 分鐘讓交易所資料穩定）
     #
-    # 注意：GitHub 的排程「不保證準時」。尖峰時段可能延遲 5~30 分鐘以上，
-    # 偶爾甚至整點被跳過。對這個策略來說沒關係——
-    # 它是「狀態型」而非「訊號型」：每次執行只問「現在該持有多少」，
-    # 不需要知道中間發生過什麼。晚幾十分鐘反應的影響可以忽略。
+    # 注意：GitHub 的排程「不保證準時」。實測 2026 年 8~10 月那段，
+    # 平均約 5~6 小時才真正觸發一次（GitHub 會對低活動度的 repo 降頻）。
+    # 對這個策略沒關係 —— 它是「狀態型」而非「訊號型」：
+    # 每次執行只問「現在該持有多少」，不需要知道中間發生過什麼。
     - cron: '5 * * * *'
 
-  # 讓你可以在 Actions 頁面手動觸發一次
   workflow_dispatch:
 
-# 允許 workflow 把狀態檔與儀表板 commit 回 repo
 permissions:
   contents: write
 
-# 防止兩次執行重疊。重疊會造成狀態檔衝突，
-# 而狀態檔是這整套東西的唯一真相來源，不能被弄髒。
 concurrency:
   group: paper-trading
   cancel-in-progress: false
@@ -51,8 +47,6 @@ jobs:
           cp dashboard.html docs/index.html
 
       - name: 寫入執行摘要
-        # 這段會顯示在 Actions 執行頁面上，手機用 GitHub App 也看得到。
-        # 私人 repo 不能用 GitHub Pages 時，這是最方便的替代查看方式。
         run: python summary.py >> "$GITHUB_STEP_SUMMARY"
 
       - name: 提交結果
@@ -60,11 +54,53 @@ jobs:
           git config user.name  "paper-trading-bot"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
+          # ⚠️ 這一行是 2026-08-21 ~ 10-20 那次全面失效的原因。
+          #
+          # 當時這行被刪掉了，於是暫存區永遠是空的，
+          # 下面的 git diff --staged --quiet 永遠成立，
+          # 每次執行都走「本次無變更」然後正常結束 —— 綠勾。
+          #
+          # 結果：414 次執行，訊號都算對了、狀態都寫了、儀表板都產生了，
+          # 然後全部隨 runner 一起銷毀。零筆紀錄，零個 commit，
+          # 而且因為沒有 commit，GitHub 判定 repo 閒置滿 60 天，
+          # 在第 60 天（10/20）自動停用了排程。
+          #
+          # 一行造成兩個失效，而且全程沒有任何一個紅叉。
+          git add -A state logs docs
+
           if git diff --staged --quiet; then
-            echo "本次無變更，略過提交"
-          else
-            git commit -m "paper: $(date -u '+%Y-%m-%d %H:%M UTC')"
-            # 先 rebase 再推，避免手動提交與排程執行互相踩到
-            git pull --rebase --autostash
-            git push
+            # ⚠️ 這裡現在是硬錯誤，不是正常路徑。
+            #
+            # docs/index.html 每次產生都會帶入當下時間戳，
+            # 所以「正常執行」一定會產生變更。如果走到這裡，
+            # 代表前面某一步沒有真的寫出檔案 —— 那是故障，不是常態。
+            #
+            # 上次的教訓：一個只會靜靜成功的失敗路徑，
+            # 比一個會噴紅叉的 bug 危險得多。寧可誤報，不要靜默。
+            echo "::error::暫存區沒有任何變更。正常執行必定會更新 docs/index.html，"
+            echo "::error::代表訊號引擎或儀表板沒有真的寫出檔案。請檢查上面的步驟輸出。"
+            exit 1
           fi
+
+          git commit -m "paper: $(date -u '+%Y-%m-%d %H:%M UTC')"
+          git pull --rebase --autostash
+          git push
+
+      - name: 確認狀態真的寫回去了
+        # 最後一道防線：直接回頭讀 commit 進去的狀態檔，
+        # 確認 last_candle_ms 不是停在舊值。
+        # 這是唯一能證明「這次執行真的留下東西」的檢查。
+        run: |
+          python - <<'PY'
+          import json, pathlib, datetime
+          p = pathlib.Path("state/paper_state.json")
+          s = json.loads(p.read_text())
+          ts = s.get("last_candle_ms", 0)
+          when = datetime.datetime.fromtimestamp(ts/1000, datetime.timezone.utc)
+          age_h = (datetime.datetime.now(datetime.timezone.utc) - when).total_seconds()/3600
+          print(f"狀態最後處理的 K 線：{when:%Y-%m-%d %H:%M} UTC（{age_h:.1f} 小時前）")
+          print(f"權益 {s['cash'] + 0:.2f} 現金 / {s['units']:.6f} ETH / 進出場 {s['trades']} 次")
+          if age_h > 48:
+              raise SystemExit(
+                  f"::error::狀態停在 {age_h:.0f} 小時前，排程可能已經失效。")
+          PY

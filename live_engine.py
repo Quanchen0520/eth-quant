@@ -136,17 +136,26 @@ def fetch_bars(exchange, n_bars):
     回測時我們把它砍掉，實盤更要砍 —— 因為用一個還會變的收盤價
     去判斷進出場，就是最典型的前視偏誤，而且實盤上根本執行不了。
     """
-    since = int((datetime.now(timezone.utc)
-                 - timedelta(milliseconds=STEP_MS * (n_bars + 50))).timestamp() * 1000)
+    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+    since = now_ms - STEP_MS * (n_bars + 50)
 
-    rows, cursor = [], since
-    while True:
+    rows, cursor, pages = [], since, 0
+    while cursor < now_ms and pages < 60:
+        pages += 1
         batch = exchange.fetch_ohlcv(SYMBOL, TIMEFRAME, since=cursor, limit=1000)
         if not batch:
             break
         rows.extend(batch)
         nxt = batch[-1][0] + STEP_MS
-        if nxt <= cursor or len(batch) < 1000:
+
+        # 【修正】原本這裡還有一個 `or len(batch) < 1000` 的中斷條件，
+        # 那是錯的：它假設「回傳不滿 1000 根 = 已經抓到最新」，
+        # 但交易所的單次上限本來就可能低於 1000，或某一頁剛好少給幾根。
+        # 那樣會讓分頁在中途安靜地停掉，拿到不完整的資料，
+        # 然後觸發「資料不足，跳過本次」—— 而且不會報錯。
+        #
+        # 唯一可靠的中斷依據是「游標有沒有前進」。
+        if nxt <= cursor:
             break
         cursor = nxt
         time.sleep(exchange.rateLimit / 1000)
@@ -155,7 +164,6 @@ def fetch_bars(exchange, n_bars):
     df = df.drop_duplicates(subset="ts").sort_values("ts").reset_index(drop=True)
 
     # 砍掉尚未收盤的最後一根
-    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
     if len(df) and df["ts"].iloc[-1] + STEP_MS > now_ms:
         df = df.iloc[:-1].reset_index(drop=True)
 
